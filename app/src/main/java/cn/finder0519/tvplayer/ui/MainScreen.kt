@@ -1,7 +1,14 @@
 package cn.finder0519.tvplayer.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,9 +19,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -27,6 +36,7 @@ import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import cn.finder0519.tvplayer.TvPlayerController
 import cn.finder0519.tvplayer.util.QrBitmap
+import java.util.Locale
 
 @OptIn(ExperimentalTvMaterial3Api::class)
 @UnstableApi
@@ -111,6 +121,8 @@ private fun PlayerScreen(controller: TvPlayerController) {
         controller.backToHome()
     }
 
+    val isBuffering by controller.playerManager.isBuffering
+
     Box(modifier = Modifier.fillMaxSize()) {
         AndroidView(
             modifier = Modifier.fillMaxSize(),
@@ -119,8 +131,8 @@ private fun PlayerScreen(controller: TvPlayerController) {
                     player = controller.playerManager.exoPlayer
                     // 不使用 ExoPlayer 默认播放控件，保持纯视频画面
                     useController = false
-                    // 首次加载及播放过程中缓冲时均自动显示转圈动画
-                    setShowBuffering(PlayerView.SHOW_BUFFERING_ALWAYS)
+                    // 缓冲提示统一由下方 Compose 遮罩展示，关闭自带转圈避免重复
+                    setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
                     // 播放页保持屏幕常亮，禁止系统休眠
                     keepScreenOn = true
                 }
@@ -129,5 +141,61 @@ private fun PlayerScreen(controller: TvPlayerController) {
                 view.player = controller.playerManager.exoPlayer
             },
         )
+        if (isBuffering) {
+            BufferingOverlay(controller)
+        }
     }
+}
+
+/** 缓冲遮罩：半透明背景上展示转圈动画与实时下载速度。 */
+@OptIn(ExperimentalTvMaterial3Api::class)
+@Composable
+private fun BufferingOverlay(controller: TvPlayerController) {
+    val speed by controller.playerManager.downloadSpeed
+    val speedText = formatSpeed(speed)
+    val accentColor = TvMaterialTheme.colorScheme.primary
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black.copy(alpha = 0.6f)),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            val transition = rememberInfiniteTransition(label = "buffering")
+            val angle by transition.animateFloat(
+                initialValue = 0f,
+                targetValue = 360f,
+                animationSpec = infiniteRepeatable(tween(durationMillis = 1000, easing = LinearEasing)),
+                label = "angle",
+            )
+            Canvas(modifier = Modifier.size(56.dp)) {
+                drawArc(
+                    color = accentColor,
+                    startAngle = angle,
+                    sweepAngle = 280f,
+                    useCenter = false,
+                    style = Stroke(width = 5.dp.toPx(), cap = StrokeCap.Round),
+                )
+            }
+            Text(
+                text = "缓冲中…",
+                style = TvMaterialTheme.typography.titleMedium,
+            )
+            Text(
+                text = "↓ $speedText",
+                style = TvMaterialTheme.typography.bodyMedium,
+                color = Color.LightGray,
+            )
+        }
+    }
+}
+
+private fun formatSpeed(bytesPerSecond: Long): String = when {
+    bytesPerSecond >= 1024 * 1024 -> String.format(Locale.US, "%.1f MB/s", bytesPerSecond / 1048576.0)
+    bytesPerSecond >= 1024 -> String.format(Locale.US, "%.0f KB/s", bytesPerSecond / 1024.0)
+    else -> "$bytesPerSecond B/s"
 }

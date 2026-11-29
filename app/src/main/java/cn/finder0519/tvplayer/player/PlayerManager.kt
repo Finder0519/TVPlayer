@@ -1,9 +1,13 @@
 package cn.finder0519.tvplayer.player
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import androidx.compose.runtime.mutableStateOf
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
@@ -27,9 +31,26 @@ class PlayerManager(private val context: Context) {
     /** 播放加载失败时的回调（只会回调一次）。 */
     var onPlayerError: (() -> Unit)? = null
 
+    /** 播放器是否正在缓冲（首次加载或播放中途卡顿）。 */
+    val isBuffering = mutableStateOf(false)
 
+    /** 缓冲期间的实时下载速度（字节/秒）。 */
+    val downloadSpeed = mutableStateOf(0L)
 
     private var errorNotified = false
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val speedMeter = DownloadSpeedMeter()
+
+    /** 缓冲期间定时刷新下载速度，供界面展示。 */
+    private val speedTicker = object : Runnable {
+        override fun run() {
+            downloadSpeed.value = speedMeter.bytesPerSecond()
+            if (isBuffering.value) {
+                mainHandler.postDelayed(this, SPEED_TICK_MS)
+            }
+        }
+    }
 
     private val listener = object : Player.Listener {
         override fun onPlayerError(error: PlaybackException) {
@@ -39,6 +60,18 @@ class PlayerManager(private val context: Context) {
             }
         }
 
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            val buffering = playbackState == Player.STATE_BUFFERING
+            if (buffering == isBuffering.value) return
+            isBuffering.value = buffering
+            if (buffering) {
+                mainHandler.post(speedTicker)
+            } else {
+                mainHandler.removeCallbacks(speedTicker)
+                speedMeter.reset()
+                downloadSpeed.value = 0L
+            }
+        }
     }
 
     val exoPlayer: ExoPlayer?
@@ -58,6 +91,10 @@ class PlayerManager(private val context: Context) {
         if (current == null || needsReset(req)) {
             // 配置变化，重新构建播放器
             errorNotified = false
+            mainHandler.removeCallbacks(speedTicker)
+            isBuffering.value = false
+            speedMeter.reset()
+            downloadSpeed.value = 0L
             val old = current
             if (old != null) {
                 old.removeListener(listener)
@@ -81,6 +118,10 @@ class PlayerManager(private val context: Context) {
      * 停止播放并释放资源。
      */
     fun stop() {
+        mainHandler.removeCallbacks(speedTicker)
+        isBuffering.value = false
+        speedMeter.reset()
+        downloadSpeed.value = 0L
         player?.let {
             it.removeListener(listener)
             it.stop()
@@ -104,9 +145,18 @@ class PlayerManager(private val context: Context) {
                 )
                 .build()
         }
-        val dataSourceFactory = OkHttpDataSource.Factory(client)
+        // 在真实数据源外包一层，统计缓冲期间的网络读取字节数
+        val upstreamFactory = OkHttpDataSource.Factory(client)
+        val dataSourceFactory = object : DataSource.Factory {
+            override fun createDataSource(): DataSource =
+                SpeedMeasureDataSource(upstreamFactory.createDataSource(), speedMeter)
+        }
         return ExoPlayer.Builder(context)
             .setMediaSourceFactory(DefaultMediaSourceFactory(context).setDataSourceFactory(dataSourceFactory))
             .build()
+    }
+
+    private companion object {
+        const val SPEED_TICK_MS = 500L
     }
 }
